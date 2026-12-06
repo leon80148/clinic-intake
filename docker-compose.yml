@@ -1,0 +1,92 @@
+# 開源通用版 Docker Compose（內建 PostgreSQL + 獨立模式預設 + 一鍵試用 Cloudflare Quick Tunnel）
+# 若為連接外部 PostgreSQL 的既有正式環境，請改用對應的專屬 Compose 檔與更新腳本
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: clinic-intake-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PG_DATABASE:-clinic_intake}
+      POSTGRES_USER: ${PG_USER:-clinic_intake}
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-clinic_intake_dev_pw}
+    volumes:
+      - intake_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PG_USER:-clinic_intake} -d ${PG_DATABASE:-clinic_intake}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - intake-internal
+
+  clinic-intake:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: clinic-intake:latest
+    container_name: clinic-intake
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      HOST: 0.0.0.0
+      PORT: 5410
+      PG_HOST: ${PG_HOST:-postgres}
+      PG_PORT: ${PG_PORT:-5432}
+      PG_DATABASE: ${PG_DATABASE:-clinic_intake}
+      PG_USER: ${PG_USER:-clinic_intake}
+      PG_PASSWORD: ${PG_PASSWORD:-clinic_intake_dev_pw}
+      AUTO_MIGRATE: ${AUTO_MIGRATE:-true}
+      HIS_ADAPTER: ${HIS_ADAPTER:-standalone}
+      WEB_DIST_DIR: /app/web/dist
+      STAFF_BIND: 0.0.0.0:5411
+      STAFF_WEB_DIST_DIR: /app/web/dist-staff
+    ports:
+      - "127.0.0.1:5410:5410"
+      - "5411:5411"
+    networks:
+      - intake-edge
+      - intake-internal
+
+  # 免網域、免 Cloudflare 帳號 60 秒試用 HTTPS 掃碼（docker compose --profile quick-tunnel up -d）
+  quick-tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: clinic-intake-quick-tunnel
+    restart: unless-stopped
+    profiles:
+      - quick-tunnel
+    command: tunnel --no-autoupdate --url http://clinic-intake:5410
+    depends_on:
+      clinic-intake:
+        condition: service_healthy
+    networks:
+      - intake-edge
+
+  # 正式自訂網域 Cloudflare Named Tunnel（填入 CLOUDFLARE_TUNNEL_TOKEN 後執行：docker compose --profile tunnel up -d）
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    container_name: clinic-intake-tunnel
+    restart: unless-stopped
+    profiles:
+      - tunnel
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:-}
+    depends_on:
+      clinic-intake:
+        condition: service_healthy
+    networks:
+      - intake-edge
+
+volumes:
+  intake_pgdata:
+
+networks:
+  # 僅供 clinic-intake 與 cloudflared 互連；cloudflared 在網路層完全無法觸及 postgres
+  intake-edge:
+    driver: bridge
+  intake-internal:
+    driver: bridge

@@ -1,0 +1,7 @@
+# Cloudflare Tunnel Ingress 參考片段（請合併至執行 cloudflared 的主機 config.yml）
+# 並於 Cloudflare DNS 新增 CNAME: intake -> <YOUR_TUNNEL_ID>.cfargotunnel.com
+# 安全提醒：僅代理病人端埠 :5410，絕對不要將職員內網看板 :5411 加入公開 Tunnel！
+ingress:
+  - hostname: intake.yourclinic.example
+    service: http://127.0.0.1:5410
+  - service: http_status:404

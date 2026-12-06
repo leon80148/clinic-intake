@@ -1,0 +1,17 @@
+/target/
+web/node_modules/
+web/dist/
+web/dist-staff/
+**/__pycache__/
+*.pyc
+.env
+*.log
+.DS_Store
+Thumbs.db
+
+# Local clinic-specific overrides & printed assets (never commit)
+docker-compose.anchia.yml
+docker-compose.local.yml
+scripts/update-docker.ps1
+scripts/*.local.ps1
+docs/counter-qr-*

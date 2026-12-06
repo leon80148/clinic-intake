@@ -1,0 +1,14 @@
+.git/
+target/
+web/node_modules/
+web/dist/
+web/dist-staff/
+docs/
+scripts/
+examples/
+docker-compose*.yml
+.env
+.env.*
+**/__pycache__/
+*.pyc
+*.log

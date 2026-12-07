@@ -1,0 +1,176 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build and publish (e.g. v0.2.0)
+        required: true
+        type: string
+      dry_run:
+        description: Build and checksum only; publish nothing
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test-rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  test-web:
+    name: Web (lint, test, build)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - run: pnpm test
+      - run: pnpm build && pnpm build:staff
+
+  build-windows:
+    name: Build Windows x64 embedded binary
+    needs: [test-rust, test-web]
+    runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $v = if ($env:INPUT_VERSION) { $env:INPUT_VERSION } else { $env:REF_NAME }
+          if ($v -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') {
+            throw "version must look like v0.2.0 (got '$v')"
+          }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+      - name: Build patient & staff web bundles
+        shell: pwsh
+        run: |
+          Push-Location web
+          pnpm install --frozen-lockfile
+          pnpm build
+          pnpm build:staff
+          Pop-Location
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Clippy and test (embedded-web + sqlite)
+        shell: pwsh
+        run: |
+          cargo clippy --all-targets --features embedded-web -- -D warnings
+          cargo test --locked --features embedded-web
+
+      - name: Build release binary
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cargo build --release --locked --features embedded-web
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $out = "dist\clinic-intake_$($env:VERSION)_windows_amd64.exe"
+          Copy-Item "target\release\clinic-intake.exe" $out
+          & $out --version
+          if ($LASTEXITCODE -ne 0) { throw "clinic-intake --version failed" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-binaries
+          path: dist/
+          retention-days: 1
+
+  release:
+    needs: build-windows
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-binaries
+          path: dist
+
+      - name: Checksums (self-verified)
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum clinic-intake_* > SHA256SUMS
+          sha256sum -c SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload artifacts (dry run)
+        if: inputs.dry_run == true
+        uses: actions/upload-artifact@v4
+        with:
+          name: clinic-intake-release-dry-run
+          path: dist/
+
+      - name: Publish
+        if: inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build-windows.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > notes.md <<'NOTES'
+          ## Clinic AI Pre-Visit Intake
+
+          Standalone Windows x64 release with embedded SQLite (`DB_BACKEND=sqlite`), embedded patient & staff web UI, and Windows Service support (`clinic-intake service run`).
+
+          ## Verify your download
+
+          ```
+          sha256sum -c SHA256SUMS
+          ```
+          NOTES
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" dist/* --clobber
+          else
+            gh release create "$VERSION" dist/* \
+              --title "Clinic AI Pre-Visit Intake $VERSION" --notes-file notes.md
+          fi

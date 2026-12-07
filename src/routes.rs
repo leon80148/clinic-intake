@@ -218,10 +218,11 @@ pub fn build_router(state: Arc<AppState>, web_dist_dir: Option<&Path>) -> Router
         .with_state(state);
 
     if let Some(dir) = web_dist_dir {
-        if dir.exists() {
+        if dir != Path::new("embedded") && dir.exists() {
             let index = dir.join("index.html");
             return api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(index)));
         }
+        return crate::embedded_web::attach_embedded_patient_assets(api);
     }
 
     api

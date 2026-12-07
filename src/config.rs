@@ -1,8 +1,35 @@
 use std::env;
+use std::path::Path;
 
 use crate::his::HisMode;
 
 pub const RECENT_VISITS_CONSENT_VERSION: &str = "2026-12-v2";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DbBackend {
+    #[default]
+    Postgres,
+    Sqlite,
+}
+
+impl DbBackend {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "postgres" | "postgresql" | "pg" => Ok(Self::Postgres),
+            "sqlite" | "sqlite3" => Ok(Self::Sqlite),
+            other => Err(format!(
+                "unsupported DB_BACKEND {other:?} (expected 'postgres' or 'sqlite')"
+            )),
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Postgres => "postgres",
+            Self::Sqlite => "sqlite",
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct HisConfig {
@@ -88,6 +115,9 @@ pub struct ServerConfig {
     pub node_env: String,
     pub cookie_secure: bool,
     pub hash_secret: String,
+    pub db_backend: DbBackend,
+    pub sqlite_path: String,
+    pub log_file: String,
     pub pg: PgConfig,
     pub his: HisConfig,
     pub auto_migrate: bool,
@@ -160,7 +190,27 @@ pub fn parse_send_window_strict(raw: &str) -> Option<((u32, u32), (u32, u32))> {
 
 impl ServerConfig {
     pub fn from_env() -> Result<Self, String> {
-        let _ = dotenvy::dotenv();
+        Self::from_env_file(None)
+    }
+
+    pub fn from_env_file(env_file: Option<&Path>) -> Result<Self, String> {
+        if let Some(p) = env_file {
+            if let Err(err) = dotenvy::from_path(p) {
+                return Err(format!("failed to load env file {}: {err}", p.display()));
+            }
+        } else {
+            let _ = dotenvy::dotenv();
+        }
+        let db_backend = DbBackend::parse(&env_or("DB_BACKEND", "postgres"))?;
+        let sqlite_path = env_or("SQLITE_PATH", "intake.db");
+        let log_file = env_or("INTAKE_LOG_FILE", "");
+        let his_adapter = HisMode::parse(&env_or("HIS_ADAPTER", "standalone"));
+        if db_backend == DbBackend::Sqlite && his_adapter == HisMode::VisionPg {
+            return Err(
+                "DB_BACKEND=sqlite cannot be combined with HIS_ADAPTER=vision_pg (use HIS_ADAPTER=standalone or http)"
+                    .into(),
+            );
+        }
         let node_env = env_or("NODE_ENV", "development");
         let hash_secret = env_or(
             "INTAKE_HASH_SECRET",
@@ -218,6 +268,9 @@ impl ServerConfig {
             node_env,
             cookie_secure,
             hash_secret,
+            db_backend,
+            sqlite_path,
+            log_file,
             pg: PgConfig {
                 host: env_or("PG_HOST", "127.0.0.1"),
                 port: parse_u64_clamped("PG_PORT", 5432, 1, 65535) as u16,
@@ -226,7 +279,7 @@ impl ServerConfig {
                 password: env::var("PG_PASSWORD").unwrap_or_default(),
             },
             his: HisConfig {
-                adapter: HisMode::parse(&env_or("HIS_ADAPTER", "standalone")),
+                adapter: his_adapter,
                 bridge_base_url: env_or("HIS_BRIDGE_BASE_URL", "")
                     .trim_end_matches('/')
                     .to_string(),
@@ -314,6 +367,9 @@ impl ServerConfig {
             node_env: "test".into(),
             cookie_secure: false,
             hash_secret: "test-secret-key-1234567890-abcdef".into(),
+            db_backend: DbBackend::Postgres,
+            sqlite_path: "intake.db".into(),
+            log_file: String::new(),
             pg: PgConfig {
                 host: "127.0.0.1".into(),
                 port: 5432,

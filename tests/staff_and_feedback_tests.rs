@@ -1421,7 +1421,7 @@ async fn feedback_end_to_end_line_first_sms_fallback_and_compliant_routing() {
     assert_eq!(mailer.sent.lock().unwrap().len(), 1); // Still 1! No email for 5 stars
 
     // 7. 14-day purge clears phone
-    let later = visit_end + Duration::days(15);
+    let later = std::cmp::max(visit_end, Utc::now()) + Duration::days(15);
     let (_, purged) = store.expire_and_purge_feedback(later).await.unwrap();
     assert_eq!(purged, 1);
     assert!(store

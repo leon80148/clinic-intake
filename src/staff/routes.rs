@@ -225,7 +225,7 @@ pub fn build_staff_router(state: Arc<StaffAppState>, staff_web_dist_dir: Option<
         .with_state(state);
 
     let router = if let Some(dir) = staff_web_dist_dir {
-        if dir.exists() {
+        if dir != Path::new("embedded") && dir.exists() {
             let fallback = if dir.join("staff.html").exists() {
                 dir.join("staff.html")
             } else {
@@ -233,7 +233,7 @@ pub fn build_staff_router(state: Arc<StaffAppState>, staff_web_dist_dir: Option<
             };
             api.fallback_service(ServeDir::new(dir).fallback(ServeFile::new(fallback)))
         } else {
-            api
+            crate::embedded_web::attach_embedded_staff_assets(api)
         }
     } else {
         api

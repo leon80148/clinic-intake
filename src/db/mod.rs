@@ -1,6 +1,9 @@
 pub mod migrations;
 pub mod pg_staff_feedback;
 pub mod pg_store;
+pub mod sqlite_migrations;
+pub mod sqlite_staff_feedback;
+pub mod sqlite_store;
 
 use std::collections::HashMap;
 
